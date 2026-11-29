@@ -31,3 +31,14 @@ export async function startQuestCall() {
   const { data } = await api.post("/api/quests/today/call");
   return data; // { clientSecret, expiresAt, model, maxSeconds }
 }
+
+// 통화를 스스로 끝냄 (끊고 돌아가기 · 뒤로 가기 · 10분 종료) → 오늘은 다시 통화 X
+export async function endQuestCall() {
+  await api.post("/api/quests/today/call/end");
+}
+
+// 통화 중 내 말 자막 한 문장 → 위기 표현 확인 (서버는 저장 · 로그 안 함)
+export async function checkCallCrisis(text) {
+  const { data } = await api.post("/api/quests/today/call/crisis", { text });
+  return data; // { crisisDetected }
+}
