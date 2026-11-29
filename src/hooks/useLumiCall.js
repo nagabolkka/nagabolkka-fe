@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { startQuestCall } from "../api/quests";
+import { checkCallCrisis, endQuestCall, startQuestCall } from "../api/quests";
 
 const REALTIME_CALLS_URL = "https://api.openai.com/v1/realtime/calls";
 const MAX_LINES = 6;
+const CRISIS_TEXT_MAX = 300; // 서버 검사 한도
 
 // 루미 동행 통화 : 브라우저 ↔ OpenAI Realtime 을 WebRTC 로 직접 연결 (음성은 우리 서버를 안 거침)
 // status : idle 대기 · connecting 연결 중 · live 통화 중 · ended 끝 · error 실패
-export default function useLumiCall() {
+// onCrisis : 내 말에서 위기 표현이 감지되면 (통화는 이미 끊긴 뒤) 부름 → 화면이 도움 받기로 이동
+export default function useLumiCall({ onCrisis } = {}) {
   const [status, setStatus] = useState("idle");
   const [error, setError] = useState(null); // MIC_DENIED · CALL_UNAVAILABLE · QUEST_ALREADY_DONE · NETWORK
   const [lines, setLines] = useState([]); // { who: "lumi" | "me", text }
@@ -15,6 +17,11 @@ export default function useLumiCall() {
   const [seconds, setSeconds] = useState(0);
   const [maxSeconds, setMaxSeconds] = useState(600);
   const ref = useRef({}); // pc · dc · mic · audio · wakeLock · timer
+  const liveRef = useRef(false); // 연결된 통화가 있는지 (끝 기록을 한 번만 보내려고)
+  const onCrisisRef = useRef(onCrisis);
+  useEffect(() => {
+    onCrisisRef.current = onCrisis;
+  });
 
   const cleanup = useCallback(() => {
     const r = ref.current;
@@ -29,10 +36,40 @@ export default function useLumiCall() {
     setSpeaking(false);
   }, []);
 
-  const stop = useCallback(() => {
-    cleanup();
-    setStatus((s) => (s === "error" ? s : "ended"));
-  }, [cleanup]);
+  // 스스로 끝낸 통화만 서버에 기록 → 오늘은 다시 통화 X
+  // (위기 감지 · 연결 실패 · 도움 받기 · 착륙으로 끝난 통화는 기록 안 함 → 다시 걸 수 있음)
+  const markEnded = useCallback(() => {
+    if (!liveRef.current) return;
+    liveRef.current = false;
+    endQuestCall().catch(() => {}); // 실패해도 화면은 그대로 떠남
+  }, []);
+
+  // markUsed false : 도움 받기 · 착륙 (오늘 다시 통화할 수 있게 남김)
+  const stop = useCallback(
+    ({ markUsed = true } = {}) => {
+      if (markUsed) markEnded();
+      else liveRef.current = false;
+      cleanup();
+      setStatus((s) => (s === "error" ? s : "ended"));
+    },
+    [cleanup, markEnded],
+  );
+
+  // 내 말 자막 → 위기 확인 (통화를 멈추지 않고 뒤에서) → 위기면 바로 끊고 도움 받기로
+  const checkCrisis = useCallback(
+    (text) => {
+      checkCallCrisis(text.slice(0, CRISIS_TEXT_MAX))
+        .then((result) => {
+          if (!result?.crisisDetected || !ref.current.pc) return; // 이미 끊은 통화면 무시
+          liveRef.current = false; // 위기로 끊긴 통화는 오늘 다시 걸 수 있게 기록 안 함
+          cleanup();
+          setStatus("ended");
+          onCrisisRef.current?.();
+        })
+        .catch(() => {}); // 확인 실패해도 통화는 그대로 (화면에 도움 받기 버튼은 늘 있음)
+    },
+    [cleanup],
+  );
 
   // 서버 이벤트 : 루미 말 자막 · 내 말 자막 · 말하는 중
   const handleEvent = useCallback((event) => {
@@ -50,9 +87,12 @@ export default function useLumiCall() {
       case "response.output_audio_transcript.done":
         addLine("lumi", data.transcript);
         break;
-      case "conversation.item.input_audio_transcription.completed":
+      case "conversation.item.input_audio_transcription.completed": {
         addLine("me", data.transcript);
+        const text = data.transcript?.trim();
+        if (text && text.length >= 2) checkCrisis(text);
         break;
+      }
       case "output_audio_buffer.started":
         setSpeaking(true);
         break;
@@ -62,7 +102,7 @@ export default function useLumiCall() {
         break;
       default:
     }
-  }, []);
+  }, [checkCrisis]);
 
   // 버튼을 눌렀을 때 시작 (아이폰은 사용자 동작 안에서 마이크 · 소리를 열어야 함)
   const start = useCallback(async () => {
@@ -102,6 +142,7 @@ export default function useLumiCall() {
       };
       pc.onconnectionstatechange = () => {
         if (["failed", "disconnected"].includes(pc.connectionState)) {
+          liveRef.current = false; // 연결이 끊긴 건 다시 걸 수 있게
           cleanup();
           setError("NETWORK");
           setStatus("error");
@@ -134,17 +175,19 @@ export default function useLumiCall() {
         const passed = Math.floor((Date.now() - startedAt) / 1000);
         setSeconds(passed);
         if (passed >= limit) {
+          markEnded(); // 10분 다 씀 → 오늘 통화 끝
           cleanup();
           setStatus("ended");
         }
       }, 1000);
+      liveRef.current = true;
       setStatus("live");
     } catch (e) {
       cleanup();
       setError(e.response?.data?.code ?? "NETWORK");
       setStatus("error");
     }
-  }, [cleanup, handleEvent]);
+  }, [cleanup, handleEvent, markEnded]);
 
   const toggleMute = () => {
     const next = !muted;
@@ -154,7 +197,14 @@ export default function useLumiCall() {
     setMuted(next);
   };
 
-  useEffect(() => cleanup, [cleanup]); // 화면을 떠나면 통화 종료
+  // 화면을 떠나면 (뒤로 가기 포함) 통화 종료 · 통화 중이었으면 오늘 통화 끝으로 기록
+  useEffect(
+    () => () => {
+      markEnded();
+      cleanup();
+    },
+    [cleanup, markEnded],
+  );
 
   return { status, error, lines, speaking, muted, seconds, maxSeconds, start, stop, toggleMute };
 }

@@ -1,6 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import Lumi from "../../components/common/Lumi/Lumi";
+import ConfirmModal from "../../components/common/ConfirmModal/ConfimModal";
 import PageLoading from "../../components/common/PageLoading/PageLoading";
 import useQuest from "../../hooks/useQuest";
 import useLumiCall from "../../hooks/useLumiCall";
@@ -9,6 +10,7 @@ const ERROR_TEXT = {
   MIC_DENIED: "마이크를 쓸 수 있게 허용해야 루미와 통화할 수 있어요.",
   CALL_UNAVAILABLE: "지금은 루미와 통화할 수 없어요. 혼자 비행으로 이어 가요.",
   QUEST_ALREADY_DONE: "오늘 비행은 이미 끝났어요.",
+  CALL_ALREADY_USED: "오늘 루미와의 통화는 이미 마쳤어요. 남은 길도 천천히 다녀와요.",
   NOT_FOUND: "오늘 탑승권을 먼저 받아 주세요.",
   NETWORK: "통화가 끊겼어요. 잠시 후 다시 불러 주세요.",
 };
@@ -20,8 +22,12 @@ export default function QuestCall() {
   const navigate = useNavigate();
   const { state } = useLocation();
   const { quest, mission, error: questError } = useQuest();
-  const call = useLumiCall();
+  // 내 말에서 위기 표현이 감지되면 통화를 끊고 연출 없이 도움 받기로 (서버가 이미 시각만 기록)
+  const call = useLumiCall({
+    onCrisis: () => navigate("/help?from=call", { replace: true }),
+  });
   const autoStarted = useRef(false);
+  const [confirmHangUp, setConfirmHangUp] = useState(false);
 
   // 탑승 방법에서 「통화하며 가기」 로 왔으면 바로 연결 (안 되면 시작 버튼이 그대로 보임)
   const { start } = call;
@@ -35,12 +41,21 @@ export default function QuestCall() {
   if (quest.status === "COMPLETED" || quest.status === "SKIPPED") return <Navigate to="/home" replace />;
 
   const back = quest.isSplit ? "/quest/split" : "/quest/progress";
+  // 끊고 돌아가기 : 통화 중이면 오늘 다시 못 건다는 걸 먼저 알림
   const hangUp = () => {
-    call.stop();
+    if (call.status === "live") {
+      setConfirmHangUp(true);
+      return;
+    }
     navigate(back);
   };
+  const confirmEnd = () => {
+    call.stop(); // 오늘 통화 끝으로 기록
+    navigate(back);
+  };
+  // 착륙 · 도움 받기는 그만둔 게 아니라서 오늘 통화를 남겨 둠
   const land = () => {
-    call.stop();
+    call.stop({ markUsed: false });
     navigate("/quest/record");
   };
   const live = call.status === "live";
@@ -64,7 +79,7 @@ export default function QuestCall() {
           <button
             type="button"
             onClick={() => {
-              call.stop();
+              call.stop({ markUsed: false });
               navigate("/help");
             }}
             className="rounded-full border border-mute-on-navy/40 px-2.5 py-1 text-[11px] text-mute-on-navy cursor-pointer"
@@ -120,7 +135,7 @@ export default function QuestCall() {
               <button
                 type="button"
                 onClick={call.start}
-                disabled={call.error === "QUEST_ALREADY_DONE"}
+                disabled={call.error === "QUEST_ALREADY_DONE" || call.error === "CALL_ALREADY_USED"}
                 className="h-14 rounded-xl bg-brass text-base font-bold text-navy cursor-pointer disabled:opacity-40"
               >
                 🎧 {call.status === "error" ? "다시 부르기" : "루미랑 통화 시작"}
@@ -161,6 +176,17 @@ export default function QuestCall() {
       <p className="relative mt-3 text-center text-[10.5px] text-mute-on-navy/70">
         녹음하지 않아요 · 자막은 이 화면에만 보여요
       </p>
+
+      {confirmHangUp && (
+        <ConfirmModal
+          title="통화를 끝낼까요?"
+          description={"지금 끊으면 오늘은 루미와 다시 통화할 수 없어요.\n도착했다면 「착륙했어요」를 눌러 주세요."}
+          confirmText="끊고 돌아가기"
+          variant="danger"
+          onCancel={() => setConfirmHangUp(false)}
+          onConfirm={confirmEnd}
+        />
+      )}
     </div>
   );
 }
