@@ -3,7 +3,6 @@
 @import "tailwindcss";
 
 @theme {
-
   /* ===== 여권 디자인 ===== */
   --color-navy: #1c2a5e; /* 여권 표지 · 기본 글자 · 버튼 */
   --color-navy-2: #25356f; /* 어두운 화면 안 카드 */
@@ -37,7 +36,26 @@
   --animate-drift: drift 4s ease-in-out infinite;
   --animate-stamp-slam: stamp-slam 0.6s cubic-bezier(0.3, 0.9, 0.4, 1) both;
   --animate-stamp-ink: stamp-ink 0.9s ease-out both;
+  --animate-sheet-up: sheet-up 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-dim-in: dim-in 0.2s ease-out both;
   --animate-paper-thud: paper-thud 0.6s ease-out both;
+
+  @keyframes sheet-up {
+    from {
+      transform: translateY(100%);
+    }
+    to {
+      transform: translateY(0);
+    }
+  }
+  @keyframes dim-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
 
   @keyframes blink {
     0%,
@@ -71,7 +89,7 @@
     }
   }
 
-    /* 도장 쾅 : 위에서 크게 내려와 눌리고 → 살짝 튕김 */
+  /* 도장 쾅 : 위에서 크게 내려와 눌리고 → 살짝 튕김 */
   @keyframes stamp-slam {
     0% {
       opacity: 0;
