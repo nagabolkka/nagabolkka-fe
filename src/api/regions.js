@@ -5,3 +5,9 @@ export async function respondNextRegion(accept) {
   const { data } = await api.post("/api/regions/next", { accept });
   return data;
 }
+
+// 섬 미리보기 시트 : 섬 상태 · 열리는 조건 · 탑승권 예시 · 도장 5칸
+export async function getIslandPreview(stageNo) {
+  const { data } = await api.get(`/api/regions/${stageNo}/preview`);
+  return data;
+}
